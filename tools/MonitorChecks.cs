@@ -22,6 +22,11 @@ internal static class MonitorChecks
         {
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            if(args.Contains("--screen-timeout-power")) {
+                ScreenTimeoutChecks.VerifyWindows(Check);
+                Console.WriteLine("PASS: Windows AC display timeout checks ("+checks+" assertions)");
+                return 0;
+            }
             if(args.Contains("--attached-menu")) {
                 using(var sensors=new SensorService(1000,5000))
                 using(var widget=new MonitorForm(sensors,new Settings(),false)) {
@@ -68,6 +73,8 @@ internal static class MonitorChecks
                 }
                 return 0;
             }
+            ScreenTimeoutChecks.Verify(Check);
+            ScreenTimeoutChecks.VerifySettingsUi(Check);
             if(EnglishInputLock.Tests.Run(new [] {"--self-test",System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"input-checks.txt")})!=0) throw new Exception("Input lock checks failed.");
             foreach(int dpi in new [] {96,144,216,288}) foreach(Size area in new [] {new Size(3840,2160),new Size(1280,720),new Size(640,480)}) {
                 Size min=AssistantForm.FitSize(AssistantForm.MinimumLogicalSize,dpi,area);

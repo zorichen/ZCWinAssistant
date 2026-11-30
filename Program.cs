@@ -16,6 +16,12 @@ internal sealed class Settings
     public int LoadIntervalMs=1000, TemperatureIntervalMs=5000, LeftOffset=0;
     public int WeatherWidth=160;
     public bool WidgetVisible=true;
+    public bool ScreenTimeoutEnabled;
+    public int ScreenTimeoutDefaultMinutes=ScreenTimeoutSchedule.InitialDefaultMinutes;
+    public int ScreenTimeoutSpecialMinutes=ScreenTimeoutSchedule.InitialSpecialMinutes;
+    public LegacyScreenTimeoutWindow[] ScreenTimeoutWindows { get; set; }
+    public ScreenTimeoutWindow[] ScreenTimeoutWeeklyWindows;
+    internal ScreenTimeoutWindow[] EffectiveScreenTimeoutWindows { get { return ScreenTimeoutWeeklyWindows ?? ScreenTimeoutSchedule.Defaults(); } }
     public static readonly string FilePath=Path.Combine(Program.Home,"settings.json");
     public static Settings Load()
     {
@@ -25,9 +31,27 @@ internal sealed class Settings
         settings.TemperatureIntervalMs=Math.Max(5000,Math.Min(60000,settings.TemperatureIntervalMs));
         settings.LeftOffset=Math.Max(-1000,Math.Min(1000,settings.LeftOffset));
         settings.WeatherWidth=Math.Max(0,Math.Min(400,settings.WeatherWidth));
+        if(settings.ScreenTimeoutDefaultMinutes<0 || settings.ScreenTimeoutDefaultMinutes>ScreenTimeoutSchedule.MaxTimeoutMinutes)
+            settings.ScreenTimeoutDefaultMinutes=ScreenTimeoutSchedule.InitialDefaultMinutes;
+        if(settings.ScreenTimeoutSpecialMinutes<0 || settings.ScreenTimeoutSpecialMinutes>ScreenTimeoutSchedule.MaxTimeoutMinutes)
+            settings.ScreenTimeoutSpecialMinutes=ScreenTimeoutSchedule.InitialSpecialMinutes;
+        ScreenTimeoutWindow[] windows;
+        string windowError;
+        var savedWindows=settings.ScreenTimeoutWeeklyWindows??ScreenTimeoutSchedule.Migrate(settings.ScreenTimeoutWindows);
+        settings.ScreenTimeoutWeeklyWindows=ScreenTimeoutSchedule.TryNormalize(savedWindows,out windows,out windowError)?windows:ScreenTimeoutSchedule.Defaults();
         return settings;
     }
-    public void Save() { File.WriteAllText(FilePath,new JavaScriptSerializer().Serialize(this)); }
+    public void Save()
+    {
+        string temporary=FilePath+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try {
+            File.WriteAllText(temporary,new JavaScriptSerializer().Serialize(this));
+            if(File.Exists(FilePath)) File.Replace(temporary,FilePath,null);
+            else File.Move(temporary,FilePath);
+        } finally {
+            if(File.Exists(temporary)) File.Delete(temporary);
+        }
+    }
 }
 
 internal static class Program
@@ -104,6 +128,8 @@ internal sealed class MonitorContext : ApplicationContext
     private readonly Settings settings;
     private readonly bool preview;
     private readonly System.Windows.Forms.Timer watcher=new System.Windows.Forms.Timer();
+    private readonly ScreenTimeoutScheduler screenTimeout;
+    private int screenTimeoutResume;
     private int runtimeTicks;
     private string lastShowRequest="",showError="";
     private int showCount;
@@ -112,13 +138,22 @@ internal sealed class MonitorContext : ApplicationContext
     {
         showRequestPath=testShowPath; runtimeRoot=testRuntimeRoot??Program.Home;
         this.sensors=sensors; this.settings=settings; this.preview=preview;
+        screenTimeout=new ScreenTimeoutScheduler(new AcScreenTimeout().Apply,settings.EffectiveScreenTimeoutWindows,
+            settings.ScreenTimeoutDefaultMinutes,settings.ScreenTimeoutSpecialMinutes);
         assistant=new AssistantForm(sensors,settings);
         assistant.ExitRequested+=delegate { ExitThread(); };
         assistant.LayoutChanged+=delegate { if(form!=null && !form.IsDisposed) form.RefreshPlacement(); };
+        assistant.ScreenTimeoutChanged+=delegate {
+            screenTimeout.Configure(settings.EffectiveScreenTimeoutWindows,settings.ScreenTimeoutDefaultMinutes,settings.ScreenTimeoutSpecialMinutes);
+            RefreshScreenTimeout(true);
+        };
         CreateForm();
+        RefreshScreenTimeout(true);
+        SystemEvents.PowerModeChanged+=OnPowerModeChanged;
         watcher.Interval=1000;
         watcher.Tick+=delegate {
             if(Program.QuitSignal.WaitOne(0)) { ExitThread(); return; }
+            RefreshScreenTimeout(Interlocked.Exchange(ref screenTimeoutResume,0)!=0);
             string request=null;
             // File requests are used only by isolated test contexts.
             if(showRequestPath!=null) {
@@ -135,12 +170,21 @@ internal sealed class MonitorContext : ApplicationContext
             if(++runtimeTicks%5==0) {
                 try {
                     var r=sensors.Snapshot();
-                    var record=new { TimeUtc=DateTime.UtcNow.ToString("o"), ProcessId=Process.GetCurrentProcess().Id, IsAdmin=Program.Admin, r.Cpu,r.CpuTemp,r.GpuLoad,r.GpuTemp,r.Memory,r.DiskTemp,r.Disks,r.CpuSensor,r.DiskSensor,r.Error,InputStatus=assistant.InputStatus,InputEnabled=assistant.InputEnabled,InputFile=EnglishInputLock.Store.FileName,WidgetVisible=settings.WidgetVisible,SettingsVisible=assistant.Visible,ShowError=showError,ShowRequestsHandled=showCount };
+                    var record=new { TimeUtc=DateTime.UtcNow.ToString("o"), ProcessId=Process.GetCurrentProcess().Id, IsAdmin=Program.Admin, r.Cpu,r.CpuTemp,r.GpuLoad,r.GpuTemp,r.Memory,r.DiskTemp,r.Disks,r.CpuSensor,r.DiskSensor,r.Error,InputStatus=assistant.InputStatus,InputEnabled=assistant.InputEnabled,InputFile=EnglishInputLock.Store.FileName,WidgetVisible=settings.WidgetVisible,SettingsVisible=assistant.Visible,ScreenTimeoutEnabled=settings.ScreenTimeoutEnabled,ScreenTimeoutStatus=assistant.ScreenTimeoutStatus,ShowError=showError,ShowRequestsHandled=showCount };
                     File.WriteAllText(Path.Combine(runtimeRoot,"assistant-runtime.json"),new JavaScriptSerializer().Serialize(record));
                 } catch(Exception ex) { try { File.WriteAllText(Path.Combine(runtimeRoot,"assistant-runtime-error.txt"),ex.ToString()); } catch {} }
             }
         };
         watcher.Start();
+    }
+    private void OnPowerModeChanged(object sender,PowerModeChangedEventArgs e)
+    {
+        if(e.Mode==PowerModes.Resume) Interlocked.Exchange(ref screenTimeoutResume,1);
+    }
+    private void RefreshScreenTimeout(bool force)
+    {
+        bool enabled=settings.ScreenTimeoutEnabled && !preview && !Program.CapturePreview;
+        assistant.ScreenTimeoutStatus=screenTimeout.Refresh(enabled,ScreenTimeoutSchedule.BeijingTime(DateTimeOffset.UtcNow),force);
     }
     private void CreateForm()
     {
@@ -152,8 +196,8 @@ internal sealed class MonitorContext : ApplicationContext
         form.Show();
     }
     private AssistantForm assistant;
-    protected override void ExitThreadCore() { watcher.Stop(); if(form!=null) form.Dispose(); if(assistant!=null) assistant.Dispose(); base.ExitThreadCore(); }
-    protected override void Dispose(bool disposing) { if(disposing) { watcher.Dispose(); if(form!=null) form.Dispose(); if(assistant!=null) assistant.Dispose(); } base.Dispose(disposing); }
+    protected override void ExitThreadCore() { SystemEvents.PowerModeChanged-=OnPowerModeChanged; watcher.Stop(); if(form!=null) form.Dispose(); if(assistant!=null) assistant.Dispose(); base.ExitThreadCore(); }
+    protected override void Dispose(bool disposing) { if(disposing) { SystemEvents.PowerModeChanged-=OnPowerModeChanged; watcher.Dispose(); if(form!=null) form.Dispose(); if(assistant!=null) assistant.Dispose(); } base.Dispose(disposing); }
 }
 
 internal sealed class MonitorForm : Form

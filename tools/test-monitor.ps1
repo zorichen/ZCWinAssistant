@@ -1,4 +1,4 @@
-﻿param([switch]$Hardware, [switch]$BuildOnly)
+﻿param([switch]$Hardware, [switch]$BuildOnly, [switch]$ScreenTimeoutPower)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
 $output=Join-Path $root 'bin'
@@ -13,9 +13,10 @@ $arguments+=$refs | ForEach-Object { '/reference:'+$_ }
 $arguments+=Get-ChildItem -LiteralPath $root -Filter '*.cs' | Select-Object -ExpandProperty FullName
 $arguments+=Join-Path $PSScriptRoot 'MonitorChecks.cs'
 $arguments+=Join-Path $PSScriptRoot 'InputChecks.cs'
+$arguments+=Join-Path $PSScriptRoot 'ScreenTimeoutChecks.cs'
 & (Join-Path $framework 'csc.exe') @arguments
 if($LASTEXITCODE -ne 0) { throw 'Check build failed.' }
 Copy-Item -LiteralPath (Join-Path $output 'TaskbarMonitor.exe.config') -Destination ($exe+'.config')
 if($BuildOnly) { return }
-if($Hardware) { & $exe --hardware } else { & $exe }
+if($ScreenTimeoutPower) { & $exe --screen-timeout-power } elseif($Hardware) { & $exe --hardware } else { & $exe }
 if($LASTEXITCODE -ne 0) { throw 'Monitor checks failed.' }

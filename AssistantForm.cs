@@ -9,13 +9,15 @@ using System.Windows.Forms;
 internal sealed class AssistantForm : Form
 {
     internal static readonly Size DefaultLogicalSize=new Size(960,680), MinimumLogicalSize=new Size(860,600), MaximumLogicalSize=new Size(1200,860);
+    internal const int ScreenTimeoutPage=2, GeneralPage=3;
     internal static Size FitSize(Size logical,int dpi,Size area) { double s=Math.Max(96,dpi)/96.0; int margin=(int)Math.Round(24*s); return new Size(Math.Min((int)Math.Round(logical.Width*s),Math.Max(1,area.Width-margin)),Math.Min((int)Math.Round(logical.Height*s),Math.Max(1,area.Height-margin))); }
     readonly SensorService sensors;
     readonly Settings settings;
     readonly Panel sidebar=new Panel(),viewport=new Panel(),monitor=new Panel(),general=new Panel();
     readonly EnglishInputLock.InputPanel input=new EnglishInputLock.InputPanel();
-    readonly Label brand=Ui.Label("黑皮win助手",13,true),tagline=Ui.Label("让 Windows 更顺手",9),version=Ui.Label("本机工具箱   ·   1.1.2",9),heading=Ui.Label("硬件监控",23,true),description=Ui.Label("",10);
-    readonly ActionButton[] nav=new ActionButton[3];
+    readonly ScreenTimeoutPanel screenTimeout;
+    readonly Label brand=Ui.Label("黑皮win助手",13,true),tagline=Ui.Label("让 Windows 更顺手",9),version=Ui.Label("本机工具箱   ·   "+Application.ProductVersion,9),heading=Ui.Label("硬件监控",23,true),description=Ui.Label("",10);
+    readonly ActionButton[] nav=new ActionButton[4];
     readonly MetricCard[] metrics={new MetricCard("CPU"),new MetricCard("GPU"),new MetricCard("内存"),new MetricCard("硬盘"),new MetricCard("硬盘2")};
     readonly SettingsCard widget=new SettingsCard(),position=new SettingsCard(),sensorCard=new SettingsCard(),startupCard=new SettingsCard(),behavior=new SettingsCard(),about=new SettingsCard();
     readonly ToggleSwitch widgetSwitch=new ToggleSwitch("显示任务栏监控"),startupSwitch=new ToggleSwitch("登录后自动启动");
@@ -26,7 +28,8 @@ internal sealed class AssistantForm : Form
     int selected;
     internal string InputStatus { get { return input.CurrentStatus; } }
     internal bool InputEnabled { get { return input.LockEnabled; } set { input.LockEnabled=value; } }
-    internal event Action ExitRequested,LayoutChanged;
+    internal string ScreenTimeoutStatus { get { return screenTimeout.Status; } set { screenTimeout.Status=value; } }
+    internal event Action ExitRequested,LayoutChanged,ScreenTimeoutChanged;
     internal AssistantForm(SensorService sensors,Settings settings)
     {
         this.sensors=sensors; this.settings=settings; AutoScaleMode=AutoScaleMode.None;
@@ -37,9 +40,11 @@ internal sealed class AssistantForm : Form
         Controls.Add(sidebar); Controls.Add(viewport); Controls.Add(heading); Controls.Add(description);
         sidebar.Controls.Add(brand); sidebar.Controls.Add(tagline); sidebar.Controls.Add(version);
         tagline.ForeColor=version.ForeColor=description.ForeColor=Ui.Muted;
-        string[] labels={"▦   硬件监控","A   英文输入锁","⚙   常规设置"};
-        for(int i=0;i<3;i++) { int index=i; nav[i]=new ActionButton(labels[i],delegate { SelectPage(index); }) { Navigation=true }; sidebar.Controls.Add(nav[i]); }
-        monitor.BackColor=general.BackColor=Ui.Background; viewport.Controls.Add(monitor); viewport.Controls.Add(input); viewport.Controls.Add(general);
+        string[] labels={"▦   硬件监控","A   英文输入锁","◷   定时关屏","⚙   常规设置"};
+        for(int i=0;i<nav.Length;i++) { int index=i; nav[i]=new ActionButton(labels[i],delegate { SelectPage(index); }) { Navigation=true }; sidebar.Controls.Add(nav[i]); }
+        screenTimeout=new ScreenTimeoutPanel(settings);
+        screenTimeout.ScheduleChanged+=delegate { if(ScreenTimeoutChanged!=null) ScreenTimeoutChanged(); };
+        monitor.BackColor=general.BackColor=Ui.Background; viewport.Controls.AddRange(new Control[] { monitor,input,screenTimeout,general });
         foreach(var metric in metrics) monitor.Controls.Add(metric);
         monitor.Controls.Add(widget); monitor.Controls.Add(position); monitor.Controls.Add(sensorCard); monitor.Controls.Add(runtime);
         MakeSetting(widget,"任务栏监控组件","在任务栏显示 CPU、GPU、内存和硬盘读数。",widgetSwitch);
@@ -58,11 +63,11 @@ internal sealed class AssistantForm : Form
         sensorCard.Resize+=delegate { double w=sensorCard.ClientSize.Width*96.0/sensorCard.DeviceDpi; Ui.Put(source,sensorCard,20,12,w-180,28); Ui.Put(refresh,sensorCard,w-148,12,128,32); Ui.Put(sensorText,sensorCard,20,56,w-40,110); };
         runtime.ForeColor=Ui.Muted;
         general.Controls.Add(startupCard); general.Controls.Add(behavior); general.Controls.Add(about);
-        MakeSetting(startupCard,"登录后自动启动","进入 Windows 后，在后台启动两项功能。",startupSwitch);
+        MakeSetting(startupCard,"登录后自动启动","进入 Windows 后，在后台运行助手。",startupSwitch);
         startupSwitch.Checked=StartupEnabled(); startupSwitch.CheckedChanged+=SetStartup;
         var hide=new ActionButton("收起到托盘",delegate { Hide(); });
-        MakeSetting(behavior,"后台运行","关闭设置窗口后，两项功能继续工作。",hide,116);
-        var aboutTitle=Ui.Label("黑皮win助手",14,true); var aboutText=Ui.Label("版本 1.1.2\n硬件监控与英文输入锁，集中在一个地方。",10); aboutText.ForeColor=Ui.Muted;
+        MakeSetting(behavior,"后台运行","关闭设置窗口后，已开启的功能继续运行。",hide,116);
+        var aboutTitle=Ui.Label("黑皮win助手",14,true); var aboutText=Ui.Label("版本 "+Application.ProductVersion+"\n硬件监控、英文输入锁与定时关屏。",10); aboutText.ForeColor=Ui.Muted;
         var quit=new ActionButton("退出助手",delegate { if(ExitRequested!=null) ExitRequested(); });
         about.Controls.Add(aboutTitle); about.Controls.Add(aboutText); about.Controls.Add(quit);
         about.Resize+=delegate { double w=about.ClientSize.Width*96.0/about.DeviceDpi; Ui.Put(aboutTitle,about,20,16,w-40,28); Ui.Put(aboutText,about,20,50,w-40,58); Ui.Put(quit,about,20,126,110,32); };
@@ -88,20 +93,22 @@ internal sealed class AssistantForm : Form
     void SelectPage(int page) {
         selected=page;
         for(int i=0;i<nav.Length;i++) { nav[i].Selected=i==page; nav[i].Invalidate(); }
-        heading.Text=new [] {"硬件监控","英文输入锁","常规设置"}[page];
-        description.Text=new [] {"实时掌握电脑状态，自定义任务栏上的监控组件。","让指定游戏保持英文输入，其他软件照常使用中文。","设置启动方式，管理助手的后台运行。"}[page];
-        monitor.Visible=page==0; input.Visible=page==1; general.Visible=page==2;
+        heading.Text=new [] {"硬件监控","英文输入锁","定时关屏","常规设置"}[page];
+        description.Text=new [] {"实时掌握电脑状态，自定义任务栏上的监控组件。","让指定游戏保持英文输入，其他软件照常使用中文。","按时段调整接通电源时的空闲关屏时间。","设置启动方式，管理助手的后台运行。"}[page];
+        monitor.Visible=page==0; input.Visible=page==1; screenTimeout.Visible=page==ScreenTimeoutPage; general.Visible=page==GeneralPage;
         viewport.AutoScrollPosition=Point.Empty; LayoutShell(); RefreshReadings();
     }
     void LayoutShell() {
         if(!ready) return;
         double w=ClientSize.Width*96.0/DeviceDpi,h=ClientSize.Height*96.0/DeviceDpi;
         Ui.Put(sidebar,this,0,0,180,h); Ui.Put(brand,sidebar,20,24,150,30); Ui.Put(tagline,sidebar,20,58,150,24);
-        Ui.Put(nav[0],sidebar,10,112,160,44); Ui.Put(nav[1],sidebar,10,160,160,44); Ui.Put(nav[2],sidebar,10,Math.Max(212,h-104),160,44); Ui.Put(version,sidebar,20,h-45,150,22);
+        Ui.Put(nav[0],sidebar,10,112,160,44); Ui.Put(nav[1],sidebar,10,160,160,44); Ui.Put(nav[ScreenTimeoutPage],sidebar,10,208,160,44); Ui.Put(nav[GeneralPage],sidebar,10,Math.Max(256,h-104),160,44); Ui.Put(version,sidebar,20,h-45,150,22);
         Ui.Put(heading,this,208,22,w-236,42); Ui.Put(description,this,210,70,w-240,28); Ui.Put(viewport,this,204,116,w-216,Math.Max(80,h-132));
         double content=Math.Max(560,w-260);
-        viewport.AutoScrollMinSize=new Size(Ui.Px(this,content),Ui.Px(this,selected==0?540:selected==1?460:398));
-        Ui.Put(monitor,viewport,0,0,content,540); Ui.Put(input,viewport,0,0,content,460); Ui.Put(general,viewport,0,0,content,398);
+        int[] pageHeights={540,460,ScreenTimeoutPanel.PageHeight,398};
+        viewport.AutoScrollMinSize=new Size(Ui.Px(this,content),Ui.Px(this,pageHeights[selected]));
+        Ui.Put(monitor,viewport,0,0,content,pageHeights[0]); Ui.Put(input,viewport,0,0,content,pageHeights[1]);
+        Ui.Put(screenTimeout,viewport,0,0,content,pageHeights[ScreenTimeoutPage]); Ui.Put(general,viewport,0,0,content,pageHeights[GeneralPage]);
         int cardCount=dualDiskCards?5:4;
         double cardWidth=(content-(cardCount-1)*12)/cardCount;
         for(int i=0;i<cardCount;i++) Ui.Put(metrics[i],monitor,i*(cardWidth+12),0,cardWidth,116);
